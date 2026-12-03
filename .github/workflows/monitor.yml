@@ -25,10 +25,17 @@ on:
     - cron: '*/5 * * * *'
   # 允许在网页上手动点「Run workflow」触发，方便调试
   workflow_dispatch:
+    inputs:
+      run_minutes:
+        description: '本次长循环持续多少分钟（默认 340；仅调试/测试用）'
+        required: false
+        default: '340'
 
-# 需要写权限才能把 state.json 提交回仓库
+# contents:write —— 把 state.json 提交回仓库
+# actions:write  —— 循环结束时"自触发"下一轮（见文件末尾）
 permissions:
   contents: write
+  actions: write
 
 # 同一时刻只允许一个实例，避免两个 run 同时写状态导致去重失效
 # 新的触发会成为 pending，等当前这个跑完立刻接力（不算打断）
@@ -73,6 +80,10 @@ jobs:
           HXM5_REPLY_LIMIT: ${{ secrets.HXM5_REPLY_LIMIT }}
           HXM5_PUSH_IMAGES: ${{ secrets.HXM5_PUSH_IMAGES }}
           HXM5_MAX_POSTS_PER_CYCLE: ${{ secrets.HXM5_MAX_POSTS_PER_CYCLE }}
+          # 循环结束时用它自触发下一轮（见文件末尾）
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 默认 340 分钟；手动 dispatch 时可通过 run_minutes 输入覆盖（仅调试用）
+          HXM5_RUN_MINUTES: ${{ github.event.inputs.run_minutes || '340' }}
         run: |
           set -u
 
@@ -85,9 +96,11 @@ jobs:
           fi
 
           CYCLE_SECONDS=300            # 每轮间隔 5 分钟
-          RUN_SECONDS=$((340 * 60))    # 本次 job 最长盯 340 分钟
+          RUN_MINUTES="${HXM5_RUN_MINUTES:-340}"
+          RUN_SECONDS=$(( RUN_MINUTES * 60 ))   # 本次 job 最长盯多少分钟（默认 340）
           END_AT=$(( $(date +%s) + RUN_SECONDS ))
           ROUND=0
+          RC=0                         # 预先赋值：set -u 下循环一次没跑也不会炸
           FAIL_STREAK=0                # 连续失败的轮数
           FAIL_LIMIT=3                 # 连续这么多轮都失败就终止本次 job（15 分钟）
 
@@ -168,3 +181,31 @@ jobs:
 
           echo ""
           echo "===== 长循环结束，本次共执行 ${ROUND} 轮 ====="
+
+          # ================= 自触发续接 =================
+          # 为什么需要它：GitHub 的 schedule 触发极不靠谱。实测最近 100 次运行的间隔
+          # 是「中位 7.2h / 平均 7.1h / 最长 21.7h」，而单次 job 只能盯 5.7 小时 →
+          # 中间大量空档，表现就是「整晚没推送」（2026-12-02 那次空了 21.7 小时）。
+          #
+          # 为什么能用 GITHUB_TOKEN：GitHub 文档明确写了，由 GITHUB_TOKEN 触发的事件
+          # 「不会创建新的工作流运行」——**唯独 workflow_dispatch 和 repository_dispatch 例外**。
+          # 所以这里可以在收尾时把下一轮直接叫起来，不需要任何外部定时服务、也不用交出 token。
+          #
+          # ⚠️ 只在【正常收尾 + 最后一轮成功 + 至少跑了 3 轮】时续接：
+          #    抓取/推送故障会走上面的 exit 2/3 提前终止，压根到不了这里 —— 避免故障时
+          #    每隔十几分钟就自触发一次、把失败邮件刷爆。
+          if [ "$RC" = "0" ] && [ "$ROUND" -ge 3 ]; then
+            echo ""
+            echo "===== 自触发下一轮 ====="
+            curl -s -X POST \
+              -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              -H "User-Agent: hxm5-self-loop" \
+              -d '{"ref":"main"}' \
+              -o /dev/null -w "  续接触发 HTTP %{http_code}（204=成功）\n" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/monitor.yml/dispatches" \
+              || echo "  ⚠️ 续接触发失败（不影响本次运行，仍有 schedule 兜底）"
+          else
+            echo "  跳过续接（RC=${RC} ROUND=${ROUND}）"
+          fi
