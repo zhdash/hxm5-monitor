@@ -37,7 +37,7 @@ jobs:
               -H "User-Agent: probe" \
               -d '{"ref":"main","inputs":{"hop":"2"}}' \
               -o /tmp/r1.txt -w "%{http_code}" \
-              "https://api.github.com/repos/${{ github.repository }}/actions/workflows/dispatch-probe.yml/dispatches")
+              "https://api.github.com/repos/${{ github.repository }}/actions/workflows/_probe-dispatch.yml/dispatches")
             echo "::error::workflow_dispatch http=${CODE} body=$(head -c 200 /tmp/r1.txt)"
 
             # 顺便试 repository_dispatch —— 它要求的权限是 contents:write，
