@@ -1,0 +1,45 @@
+name: dispatch-probe
+# ⚠️ 临时探针：验证 GITHUB_TOKEN 是否有权限触发 workflow_dispatch。
+# 用完即删，不参与生产。
+on:
+  workflow_dispatch:
+    inputs:
+      hop:
+        description: 'hop（1=再触发一次，2=停止）'
+        required: false
+        default: '1'
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: dispatch-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: probe-self-dispatch
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -u
+          HOP="${{ github.event.inputs.hop }}"
+          echo "hop=${HOP}"
+          if [ "$HOP" = "1" ]; then
+            curl -s -X POST \
+              -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              -H "User-Agent: probe" \
+              -d '{"ref":"main","inputs":{"hop":"2"}}' \
+              -o /tmp/resp.txt -w "dispatch HTTP %{http_code}\n" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/workflows/dispatch-probe.yml/dispatches"
+            echo "--- response body ---"
+            cat /tmp/resp.txt || true
+          else
+            echo "hop=2 到达，链路验证完成"
+          fi
